@@ -1,0 +1,6 @@
+# Local only: original README backup, preview page, temporary renders, Python caches
+_backup/
+_renders/
+_preview/
+__pycache__/
+*.blend1

@@ -1,98 +1,56 @@
-name: GitHub Snake Game
+name: Profile graphics
 
-
+# Draws the contribution snake and the activity card once a day and publishes both to the
+# `output` branch, which the README reads from. Uses only the built-in GITHUB_TOKEN.
+# To run it by hand: Actions > Profile graphics > Run workflow.
 
 on:
-
-  # Schedule the workflow to run daily at midnight UTC
-
   schedule:
-
     - cron: "0 0 * * *"
-
-
-
-  # Allow manual triggering of the workflow
-
   workflow_dispatch:
-
-
-
-  # Trigger the workflow on pushes to the main branch
-
   push:
-
     branches:
-
       - main
 
+permissions:
+  contents: write
 
+concurrency:
+  group: profile-graphics
+  cancel-in-progress: true
 
 jobs:
-
   generate:
-
     runs-on: ubuntu-latest
-
     timeout-minutes: 10
 
-
-
     steps:
-
-      # Step 1: Checkout the repository
-
-      - name: Checkout Repository
-
-        uses: actions/checkout@v3
-
-
-
-      # Step 2: Generate the snake animations
-
-      - name: Generate GitHub Contributions Snake Animations
-
-        uses: Platane/snk@v3
-
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
 
-          # GitHub username to generate the animation for
-
+      - name: Draw the contribution snake
+        uses: Platane/snk@d8f6715049803e982ee5ff501b6b9b7d5deeb09b # v3.5.0
+        with:
           github_user_name: ${{ github.repository_owner }}
-
-
-
-          # Define the output files and their configurations
-
           outputs: |
-
-            dist/github-snake.svg
-
-            dist/github-snake-dark.svg?palette=github-dark
-
+            dist/github-snake.svg?color_snake=#C9482A&color_dots=#E4DFD0,#BFDDD2,#83C7B1,#4F9C85,#2C6756
+            dist/github-snake-dark.svg?color_snake=#C5F75C&color_dots=#232625,#2C4A41,#437766,#5F9F8B,#83C7B1
             dist/ocean.gif?color_snake=orange&color_dots=#bfd6f6,#8dbdff,#64a1f4,#4b91f1,#3c7dd9
-
         env:
-
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Draw the activity card
+        run: python3 scripts/build_stats.py "$LOGIN" dist
+        env:
+          LOGIN: ${{ github.repository_owner }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-
-      # Step 3: Deploy the generated files to the 'output' branch
-
-      - name: Deploy to Output Branch
-
-        uses: peaceiris/actions-gh-pages@v3
-
+      - name: Publish to the output branch
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
-
           github_token: ${{ secrets.GITHUB_TOKEN }}
-
           publish_dir: ./dist
-
           publish_branch: output
-
-          # Optionally, you can set a custom commit message
-
-          commit_message: "Update snake animation [skip ci]"
-
+          commit_message: "Update profile graphics [skip ci]"
