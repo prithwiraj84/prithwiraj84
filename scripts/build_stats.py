@@ -1,98 +1,97 @@
-"""Draw the profile's activity card from the GitHub API. Standard library only.
+"""GitHub Stats tile, drawn from the live GitHub API. Standard library only.
 
-    GITHUB_TOKEN=... python scripts/build_stats.py USERNAME OUT_DIR
-
-Writes stats-dark.svg and stats-light.svg. Runs daily in .github/workflows/snake.yml, so
-the README does not depend on any third-party statistics service. Only public data is read.
+python build_stats.py LOGIN OUT_DIR   needs GITHUB_TOKEN (the built-in Actions token is enough)
+Writes stats.svg and stats-mobile.svg. If the API fails nothing is written and the job stops,
+so the last good picture stays online.
 """
-import collections
+import datetime as dt
 import json
 import os
-import pathlib
 import sys
 import urllib.request
 
-from svgkit import THEMES, bar_right, bar_up, document, line, rect, text, width
+from svgkit import AMBER, DIM, LIME, SOFT, WHITE, Page, icon, n, rrect, text, width
 
-QUERY = """query($login:String!){user(login:$login){
-  contributionsCollection{contributionCalendar{totalContributions weeks{firstDay contributionDays{contributionCount}}}}
-  repositories(first:100,privacy:PUBLIC,ownerAffiliations:OWNER,isFork:false){totalCount nodes{
-    languages(first:20,orderBy:{field:SIZE,direction:DESC}){edges{size node{name}}}}}}}"""
-W, H, PAD = 840, 432, 40
-MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+LEVEL = {"NONE": "#10261A", "FIRST_QUARTILE": "#1F6A34", "SECOND_QUARTILE": "#2F9A41", "THIRD_QUARTILE": "#55CB4C", "FOURTH_QUARTILE": "#93F55A"}
 
 
-def fetch(login, token):
-    req = urllib.request.Request(
-        "https://api.github.com/graphql",
-        data=json.dumps({"query": QUERY, "variables": {"login": login}}).encode(),
-        headers={"Authorization": f"Bearer {token}", "User-Agent": "profile-readme-stats"})
+def ask(query, **variables):
+    req = urllib.request.Request("https://api.github.com/graphql", json.dumps({"query": query, "variables": variables}).encode(),
+                                 {"Authorization": "bearer " + os.environ["GITHUB_TOKEN"], "Content-Type": "application/json", "User-Agent": "profile-tiles"})
     with urllib.request.urlopen(req, timeout=30) as r:
-        reply = json.load(r)
-    if reply.get("errors") or not (reply.get("data") or {}).get("user"):
-        raise SystemExit(f"GitHub API error: {reply.get('errors')}")
-    return reply["data"]["user"]
+        out = json.load(r)
+    if out.get("errors"):
+        raise SystemExit(f"GitHub API: {out['errors']}")
+    return out["data"]["user"]
 
 
-def summarise(user):
-    cal = user["contributionsCollection"]["contributionCalendar"]
-    weeks = [(w["firstDay"], sum(d["contributionCount"] for d in w["contributionDays"])) for w in cal["weeks"]]
-    size = collections.Counter()
-    for repo in user["repositories"]["nodes"]:
-        for e in repo["languages"]["edges"]:
-            size[e["node"]["name"]] += e["size"]
-    total = sum(size.values()) or 1
-    top = [(name, 100 * n / total) for name, n in size.most_common(5)]
-    return cal["totalContributions"], weeks, top, user["repositories"]["totalCount"]
+def fetch(login):
+    now = ask("query($l:String!){user(login:$l){contributionsCollection{contributionYears contributionCalendar{totalContributions weeks{contributionDays{date contributionCount contributionLevel weekday}}}}}}", l=login)["contributionsCollection"]
+    commits = 0
+    for y in now["contributionYears"]:
+        commits += ask("query($l:String!,$a:DateTime!,$b:DateTime!){user(login:$l){contributionsCollection(from:$a,to:$b){totalCommitContributions}}}",
+                       l=login, a=f"{y}-01-01T00:00:00Z", b=f"{y}-12-31T23:59:59Z")["contributionsCollection"]["totalCommitContributions"]
+    cal = now["contributionCalendar"]
+    return commits, cal["totalContributions"], cal["weeks"]
 
 
-def card(theme, total, weeks, langs, repos):
-    c = THEMES[theme]
-    b = [rect(0, 0, W, H, c["plate"])]
-
-    # headline number and what it counts
-    b += [text(f"{total:,}", PAD - 4, 112, 92, c["ink"], "sora700", track=-2),
-          text("contributions", PAD, 152, 26, c["soft"]), text("in the last year", PAD, 184, 26, c["soft"])]
-
-    # weekly columns, one hue; only the busiest week is marked
-    left, right, base, top = PAD, 430, 352, 232
-    step = (right - left) / len(weeks)
-    peak = max(n for _, n in weeks) or 1
-    marked = next(i for i, (_, n) in enumerate(weeks) if n == peak)
-    b.append(line(left, base + 1, right, base + 1, c["line"]))
-    for i, (_, n) in enumerate(weeks):
-        if n:
-            b.append(bar_up(left + i * step + 1, base, step - 2, max(3, (base - top) * n / peak),
-                            c["live"] if i == marked else c["mark"]))
-    mid = min(max(left + (marked + 0.5) * step, left + 60), right - 60)
-    b.append(text(f"{peak} in one week", mid, top - 10, 20, c["ink"], "mono500", "middle"))
-    for i in (0, len(weeks) - 1):
-        y, m, _ = weeks[i][0].split("-")
-        b.append(text(f"{MONTHS[int(m) - 1]} {y}", left if i == 0 else right, base + 36, 20, c["soft"], "mono500",
-                      "start" if i == 0 else "end"))
-
-    # languages, labelled bars
-    x, span = 486, W - PAD - 486
-    b.append(text("Code by language", x, 74, 26, c["ink"]))
-    b.append(text(f"bytes, {repos} public repos", x, 104, 20, c["soft"], "mono500"))
-    for i, (name, p) in enumerate(langs):
-        y = 146 + i * 52
-        label = name if width(name, 22) < span - 90 else name.split()[0]
-        b += [text(label, x, y, 22, c["ink"]), text(f"{p:.0f}%" if p >= 1 else "under 1%", W - PAD, y, 20, c["soft"], "mono500", "end"),
-              rect(x, y + 11, span, 8, c["line"], 4), bar_right(x, y + 11, max(8, span * p / 100), 8, c["mark"])]
-    desc = (f"{total} contributions in the last year, busiest week {peak}. Languages by bytes across {repos} public "
-            f"repositories: " + ", ".join(f"{n} {p:.0f}%" for n, p in langs) + ".")
-    return document(W, H, "GitHub activity", desc, b)
+def snake(p, x, y, pitch, cell, cols, rows, total):
+    """A short snake that walks the calendar column by column."""
+    pts = []
+    for c in range(cols):
+        for r in ((0, rows - 1) if c % 2 == 0 else (rows - 1, 0)):
+            pts.append((c * pitch, r * pitch))
+    dist = [0]
+    for a, b in zip(pts, pts[1:]):
+        dist.append(dist[-1] + abs(a[0] - b[0]) + abs(a[1] - b[1]))
+    frames = "".join(f"{d / dist[-1] * 96:.2f}%{{transform:translate({n(a)}px,{n(b)}px)}}" for d, (a, b) in zip(dist, pts))
+    step = total * .96 * pitch / dist[-1]
+    body = "".join(f'<rect class="sn" style="animation-delay:{i * step * .8:.2f}s" x="{n(x + i * .28)}" y="{n(y + i * .28)}" width="{n(cell - i * .56)}" height="{n(cell - i * .56)}" rx="1.6" fill="{c}"/>'
+                   for i, c in reversed(list(enumerate(("#F4FFE6", "#D9FFB0", "#C2FB86", "#A9F268", "#8EE052")))))
+    p.add(f'<g class="mo">{body}</g>', (x - 2, y - 2, cols * pitch + 4, rows * pitch + 4), "",
+          f".sn{{opacity:0;animation:sn {total}s linear infinite}}@keyframes sn{{{frames}0%{{opacity:0}}1.5%,95%{{opacity:1}}96%,100%{{opacity:0;transform:translate({n(pts[-1][0])}px,{n(pts[-1][1])}px)}}}}")
+    return dist[-1], step
 
 
-def main():
-    login, out = sys.argv[1], pathlib.Path(sys.argv[2])
-    out.mkdir(parents=True, exist_ok=True)
-    data = summarise(fetch(login, os.environ["GITHUB_TOKEN"]))
-    for theme in THEMES:
-        (out / f"stats-{theme}.svg").write_text(card(theme, *data), encoding="utf-8")
-    print("stats:", data[0], "contributions,", data[3], "repos,", data[2])
+def draw(p, x, y, w, h, commits, total, weeks, gx, gy, pitch, cols, big=19, small=8.8, wide=False):
+    p.panel(x, y, w, h, a="#FF9B45", corner="bl", run=AMBER, dur=10)
+    p.add(icon("chart-column", x + 13, y + 12, 16, AMBER, 2.6) + text(x + 36, y + 25, "GitHub Stats", 13.2, "bold", WHITE), (x + 12, y + 8, 130, 22))
+    c1, c2 = (x + 14, x + 86) if not wide else (x + 14, x + 118)
+    y0 = y + 52
+    p.add(text(c1, y0, "Total Commits", small, "body", SOFT) + text(c1, y0 + 25, f"{commits:,}", big, "bold", WHITE) + text(c1, y0 + 39, "all time, public", small * .82, "body", DIM), (c1, y0 - 12, 70, 56))
+    p.add(f'<path d="M{n(c2 - 6)} {n(y0 - 10)}v52" stroke="#fff" stroke-opacity=".15" stroke-width=".8"/>', (c2 - 7, y0 - 12, 2, 56))
+    p.add(text(c2, y0, "Contributions", small, "body", SOFT) + text(c2, y0 + 25, f"{total:,}", big, "bold", LIME) + text(c2, y0 + 39, "last 12 months", small * .82, "body", DIM), (c2, y0 - 12, 72, 56))
+    cell, T = pitch * .80, 26
+    length, step = snake(Page(1, 1), gx, gy, pitch, cell, cols, 7, T)
+    out = []
+    for c, wk in enumerate(weeks[-cols:]):
+        for d in wk["contributionDays"]:
+            r = d["weekday"]
+            lit = d["contributionLevel"] != "NONE"
+            steps = c * 7 + (r if c % 2 == 0 else 6 - r)
+            extra = {"class": "ce", "style": f"animation-delay:{steps * step:.2f}s"} if lit else {}
+            out.append(rrect(gx + c * pitch, gy + r * pitch, cell, cell, pitch * .18, fill=LEVEL[d["contributionLevel"]], **extra))
+    css = f".ce{{animation:ce {T}s linear infinite}}@keyframes ce{{0%{{fill:#fff}}5%{{fill:#10261A}}16%,100%{{}}}}.wv{{animation:wv 5.2s ease-in-out infinite}}@keyframes wv{{0%{{transform:none}}70%,100%{{transform:translateX({n(cols * pitch + 40)}px)}}}}"
+    p.add("".join(out), (gx, gy, cols * pitch, 7 * pitch), "", css)
+    p.add(f'<g clip-path="url(#gc)"><rect class="mo wv" x="{n(gx - 36)}" y="{n(gy - 2)}" width="34" height="{n(7 * pitch + 4)}" fill="url(#gw)"/></g>', (gx, gy, cols * pitch, 7 * pitch),
+          '<linearGradient id="gw"><stop stop-color="#7BFF6A" stop-opacity="0"/><stop offset=".6" stop-color="#7BFF6A" stop-opacity=".26"/><stop offset="1" stop-color="#7BFF6A" stop-opacity="0"/></linearGradient>'
+          '<clipPath id="gc">' + "".join(rrect(gx + c * pitch, gy + r * pitch, cell, cell, pitch * .18) for c in range(cols) for r in range(7)) + "</clipPath>")
+    snake(p, gx, gy, pitch, cell, cols, 7, T)
+    first, last = (dt.date.fromisoformat(d) for d in (weeks[-cols]["contributionDays"][0]["date"], weeks[-1]["contributionDays"][-1]["date"]))
+    ly = gy + 7 * pitch + 9
+    p.add(text(gx, ly, f"{first:%b %Y}", 7.6, "body", DIM) + text(gx + cols * pitch - pitch * .2, ly, f"{last:%b %Y}", 7.6, "body", DIM, "end"), (gx, ly - 8, cols * pitch, 11))
 
 
 if __name__ == "__main__":
-    main()
+    login, out = sys.argv[1], sys.argv[2]
+    commits, total, weeks = fetch(login)
+    label = f"GitHub Stats: {commits:,} public commits, {total:,} contributions in the last 12 months"
+    from build_tiles import GLOWS, ROWS
+    p = Page(900, ROWS["end"], GLOWS)
+    y, h = ROWS["r4"] + 4, ROWS["end"] - ROWS["r4"] - 12
+    draw(p, 8, y, 303, h, commits, total, weeks, 171, y + 46, 5.95, 22)
+    p.tile(os.path.join(out, "stats.svg"), 0, ROWS["r4"], 315, ROWS["end"] - ROWS["r4"], label)
+    m = Page(360, 196, [(0, 190, 220, "#C8602A", .3)])
+    draw(m, 6, 5, 348, 186, commits, total, weeks, 20, 113, 9.35, 34, 22, 11, True)
+    m.tile(os.path.join(out, "stats-mobile.svg"), 0, 0, 360, 196, label)
+    print(label)

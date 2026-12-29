@@ -1,6 +1,8 @@
-"""Build and render one object in a background Blender.
+"""blender -b --factory-startup --python run.py -- MODULE OUT_PREFIX W H SAMPLES FRAMES [key=value ...]
 
-blender --background --factory-startup --python run.py -- MODULE OUT_PREFIX W H SAMPLES ENGINE [still|loop|shadow|save] [FRAME] [STEP]
+FRAMES is a comma list or start:stop[:step]. Extra key=value pairs go to the module's build().
+border=x0/y0/x1/y1 crops (fractions from the top left); save=1 also writes MODULE.blend beside the scripts;
+cache=0 is needed for loops whose lamps blink (agents, nas, vault).
 """
 import importlib
 import os
@@ -9,35 +11,34 @@ import time
 
 import bpy
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import rig  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import kit  # noqa: E402
 
-args = sys.argv[sys.argv.index("--") + 1:]
-module, out, w, h, samples, engine = args[0], args[1], int(args[2]), int(args[3]), int(args[4]), args[5]
-modes = args[6].split(",")
-frame = int(args[7]) if len(args) > 7 else 0
-step = int(args[8]) if len(args) > 8 else 1
-
-t0 = time.time()
-mod = importlib.import_module(module)
-sc = mod.build()
-# keyframes are only applied to the scene shown in the window; this process is ours alone
-bpy.context.window.scene = sc
-if engine == "CYCLES":
-    print("GPU:", rig.enable_gpu())
-rig.configure(sc, w, h, samples, engine)
-print(f"BUILT {module} objects={len(sc.objects)} {time.time() - t0:.1f}s")
-for mode in modes:
-    t1 = time.time()
-    if mode == "still":
-        rig.render(sc, out + ".png", frame)
-    elif mode == "loop":
-        for f in range(sc.frame_start, sc.frame_end + 1, step):
-            rig.render(sc, f"{out}_{f:03d}.png", f)
-    elif mode == "shadow":
-        sc.frame_set(frame)
-        # the compositor blurs this layer, so a quarter of the samples is plenty
-        rig.shadow_pass(sc, out, mod.FLOOR_Z, w, h, max(16, samples // 4))
-    elif mode == "save":
-        rig.save_scene(sc, out + ".blend")
-    print(f"DONE {mode} {time.time() - t1:.1f}s")
+a = sys.argv[sys.argv.index("--") + 1:]
+mod, out, w, h, spp, frames = a[0], a[1], int(a[2]), int(a[3]), int(a[4]), a[5]
+opt = dict(x.split("=", 1) for x in a[6:])
+border = [float(x) for x in opt.pop("border").split("/")] if "border" in opt else None
+engine, save, cache = opt.pop("engine", "CYCLES"), opt.pop("save", None), opt.pop("cache", "1") == "1"
+bpy.context.preferences.filepaths.use_scripts_auto_execute = True
+sc = importlib.import_module(mod).build(**opt)
+kit.configure(sc, w, h, spp, engine, border, cache)
+if save:
+    bpy.ops.file.pack_all()  # textures and font travel with the file
+    for d in (*bpy.data.images, *bpy.data.fonts):
+        if d.packed_file:
+            d.filepath = "//" + os.path.basename(d.filepath)
+            for pf in getattr(d, "packed_files", ()):
+                pf.filepath = d.filepath
+    # scene only: no window layout, no local folders
+    bpy.data.libraries.write(os.path.join(HERE, mod + ".blend"), {sc}, path_remap="NONE", compress=True)
+todo = range(*[int(x) for x in frames.split(":")]) if ":" in frames else [int(x) for x in frames.split(",") if x]
+for f in todo:
+    path = f"{out}_{f:03d}.exr"
+    if os.path.exists(path):
+        continue  # a stopped run picks up where it left off
+    t = time.time()
+    sc.frame_set(f)
+    sc.render.filepath = path
+    bpy.ops.render.render(write_still=True, scene=sc.name)
+    print(f"FRAME {f} {time.time() - t:.1f}s", flush=True)

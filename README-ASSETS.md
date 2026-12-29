@@ -1,48 +1,56 @@
 # How this profile is made
 
-Everything visual in the README is generated from files in this repository. The page loads images from this repository only; no third-party statistics or badge service is involved.
+The dashboard is one page, drawn by a script and cut into tiles that sit flush against each other in the README. Each tile is an SVG, so it can carry its own link. Phones and tablets get a second set of tiles with their own layout.
 
-## What is drawn from real data
+## Change something
 
-| Visual | Where the facts come from |
-|---|---|
-| Hero engine | 10 modules and 23 nodes match the departments and agents in Omnivra's [`agents/registry.py`](https://github.com/prithwiraj84/Omnivra-AI---Multi-Agent-AI-Platform-/blob/main/backend/app/agents/registry.py). The orange gate stands for its approval step. |
-| Heat Atlas | Columns follow the project's published 2025 daytime raster, averaged to a coarse grid in `blender/source-scenes/data/`. Values are clipped at the 2nd and 98th percentiles and stretched (exponent 1.35) so the relief is readable. The eight sheets are the eight observed frames, 1990 to 2025. |
-| Omnivra | Stations follow its graph: ceo, guard, delegate, approval, finalize. The three notches on the guard are the default recursion limit. |
-| ESP32 NAS | Six wires, as in the project's wiring table. Three lamps for three roles. |
-| Pipeline icons, AI Humanizer Pro | Illustrations, not data. |
-| Activity card | GitHub API, redrawn daily by `.github/workflows/snake.yml`. |
+| To change | Edit | Then run |
+|---|---|---|
+| Words, projects, tech stack, certificates | the lists at the top of `scripts/build_tiles.py` | `python scripts/build_tiles.py` |
+| Links and alt text | `README.md` | nothing |
+| The stats tile | `scripts/build_stats.py` | nothing; the workflow redraws it |
+| A 3D object | its script in `blender/source-scenes/` | the three steps below |
 
-## Folders
+`build_tiles.py` needs Python 3.11 and Pillow.
 
-- `assets/` holds finished files used by the README, in dark and light versions.
-- `blender/source-scenes/` holds one script and one `.blend` per object. `rig.py` is the shared studio: palette, materials, lights and camera.
-- `scripts/` holds the SVG, icon, plate and statistics builders.
+## Where the facts come from
 
-## Rebuild
+- **GitHub Stats** come from the GitHub API. `.github/workflows/profile.yml` redraws the tile every day and publishes it to the `output` branch. It uses the built-in token, so there is nothing to set up. To run it by hand: **Actions > Profile graphics > Run workflow**.
+- **Omnivra's 23 agents and 10 departments** are counted from its [`agents/registry.py`](https://github.com/prithwiraj84/Omnivra-AI---Multi-Agent-AI-Platform-/blob/main/backend/app/agents/registry.py).
+- **Project descriptions** follow each repository's code and README.
+- **12+ applications, 5K+ users, 99.9% uptime** are self-reported, and the tile says so.
 
-Needs Blender 5.3, Python 3.11, ffmpeg, and the fonts Sora and Geist Mono.
+## Rebuild the 3D art
+
+Needs Blender 5.3, Python 3.11 with `numpy scipy Pillow OpenEXR`, and the fonts listed below.
 
 ```bash
-# 1. Render one object: module, output prefix, width, height, samples, engine, modes
+# 1. Render linear frames: module, output prefix, width, height, samples, frames
 cd blender/source-scenes
-PD_FONT=/path/Sora-Bold.ttf blender --background --factory-startup --python run.py -- omnivra /renders/omnivra 1600 640 128 CYCLES still,shadow
-blender --background --factory-startup --python run.py -- hero_engine /renders/hero_still 1600 720 64 BLENDER_EEVEE still 14
-blender --background --factory-startup --python run.py -- hero_engine /renders/hero/f 1000 450 32 BLENDER_EEVEE loop
+export PD_FONT=/path/MPlus1-ExtraBold.ttf   # lettering on the chip
+export PD_TEX=/path/textures                # bm2048.jpg, earth_clouds_1024.png, land.geojson
+R="blender -b --factory-startup --python run.py --"
+$R engine /exr/herobase 1800 550 72 0
+$R engine /exr/hero 1800 550 56 0:75 hx=650 border=0.522222/0/0.933333/0.770909
+$R agents /exr/ag 460 460 48 0:48 cache=0
+$R vault  /exr/va 480 290 40 0:40 cache=0
+$R nas    /exr/na 480 290 40 0:40 cache=0
+$R earth  /exr/ea 480 290 40 0:80
+$R brain  /exr/br 480 290 40 0:48
+$R globe  /exr/gl 400 400 40 0:96      # small pieces: part=sat (sat), cube (cr1), gem (cr2), hex (cr3)
 
-# 2. Add plates, shadows and titles, and encode the GIFs
-cd ../..
-pip install pillow numpy
-python scripts/compose_plates.py /renders /path/to/fonts
+# 2. Grade, add glow, encode
+python scripts/build_art.py /exr reference.png
 
-# 3. Static SVGs, and the activity card
-python scripts/build_graphics.py
-GITHUB_TOKEN=... python scripts/build_stats.py prithwiraj84 dist
+# 3. Draw and cut the tiles
+python scripts/build_tiles.py
 ```
 
-The daily workflow needs no secrets beyond the built-in `GITHUB_TOKEN`. To run it by hand, open **Actions > Profile graphics > Run workflow**. If GitHub pauses the schedule after a long quiet period, the same page has a button to turn it back on.
+A stopped render continues where it left off. Add `save=1` to refresh the matching `.blend` file. `python brain_mesh.py data/brain.npz` grows a new brain.
 
-## Licenses
+## Credits
 
-- Sora and Geist Mono: SIL Open Font License 1.1. `scripts/glyphs.json` holds outlines taken from both.
-- Icons: [Skill Icons](https://github.com/tandpfun/skill-icons) (MIT) and [Simple Icons](https://github.com/simple-icons/simple-icons) (CC0). Logos belong to their owners.
+- 3D objects: modeled in Blender for this page. The person in the hero comes from the owner's reference artwork.
+- Earth imagery: NASA Blue Marble. Coastlines: Natural Earth. Both are public domain. Cloud layer: the three.js examples (MIT).
+- Fonts: M PLUS 1, Exo 2, JetBrains Mono and Caveat, SIL Open Font License 1.1. `scripts/glyphs.json` holds their outlines.
+- Icons: Devicon (MIT), Simple Icons (CC0), Lobe Icons (MIT), Lucide (ISC). Logos belong to their owners.
